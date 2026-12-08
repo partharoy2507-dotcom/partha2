@@ -1,0 +1,86 @@
+name: Build LockYourself Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Locate Android project or extract uploaded ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_WRAPPER="$(find . -type f -name gradlew -not -path './.git/*' -print -quit || true)"
+
+          if [ -z "$PROJECT_WRAPPER" ]; then
+            ZIP_FILE="$(find . -maxdepth 2 -type f -iname 'LockYourself*.zip' -print -quit)"
+            if [ -z "$ZIP_FILE" ]; then
+              echo "::error::No Gradle project or LockYourself ZIP found. Upload LockYourself_v2.1_FIXED.zip to the repository root."
+              exit 1
+            fi
+
+            mkdir -p "$RUNNER_TEMP/lockyourself-source"
+            unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/lockyourself-source"
+            PROJECT_WRAPPER="$(find "$RUNNER_TEMP/lockyourself-source" -type f -name gradlew -print -quit || true)"
+          fi
+
+          if [ -z "$PROJECT_WRAPPER" ]; then
+            echo "::error::The project ZIP does not contain gradlew."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PROJECT_WRAPPER")"
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "::error::Gradle settings file is missing beside gradlew."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Using Android project: $PROJECT_DIR"
+
+      - name: Build debug APK with project Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "::error::Gradle finished but no debug APK was found."
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          cp "$APK" "$GITHUB_WORKSPACE/apk-output/LockYourself-debug.apk"
+          echo "APK collected: $APK"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LockYourself-debug-APK
+          path: apk-output/LockYourself-debug.apk
+          if-no-files-found: error
+          retention-days: 14
